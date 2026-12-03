@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "id": "t7.apple-fnlock",
+  "id": "t7.apple-keyboard",
   "name": "Apple NumLock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "t7",
   "description": "Keep NumLock off on Apple keyboards and default to media-first Fn mode.",
   "kinds": [

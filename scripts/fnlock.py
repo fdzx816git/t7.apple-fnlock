@@ -9,13 +9,22 @@ LED turns the keyboard into a numeric keypad. It also enforces fnmode=1
 Only privileged operations are delegated to the root helper through pkexec:
   * writing /sys/module/hid_apple/parameters/fnmode
   * clearing the Apple keyboards' NumLock LED
+
+macOS-style preview keys, read read-only from evdev on Apple keyboards only:
+  * KEY_SCALE (F3 / Mission Control key) -> Altscape window preview
+  * KEY_ALL_APPLICATIONS (F4 / Launchpad key) -> dock app grid
+Other keyboards are never inspected or affected.
 """
 
 from __future__ import annotations
 
+import fcntl
+import glob
 import json
 import os
 import select
+import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -26,12 +35,35 @@ import keymap  # noqa: E402  (regenerate no-NumLock keymap automatically)
 
 KEY_FN = 464
 
+# macOS-style preview keys on Apple keyboards (hid_apple, fnmode=1: F3/F4 send
+# these Apple keycodes; the keys are unlabelled media keys next to F3/F4).
+#   KEY_SCALE           120  "AL Compiz Scale (Expose)"   F3 -> Mission Control
+#   KEY_ALL_APPLICATIONS 204 "AC Desktop Show All Applications" F4 -> Launchpad
+KEY_SCALE = 120
+KEY_ALL_APPLICATIONS = 204
+
+EV_KEY = 1
+EVENT_SIZE = 24
+KEY_PRESS = 1
+
+# keycode -> (omarchy-shell target, method). Only ever fed by Apple keyboards.
+WINDOW_PREVIEW_ACTION = ("io.github.qempexe.altscape", "open")  # macOS Mission Control
+APP_PREVIEW_ACTION = ("omarchy.dock", "apps")                   # macOS Launchpad
+PREVIEW_KEYS = {
+    KEY_SCALE: WINDOW_PREVIEW_ACTION,            # podgląd okien
+    KEY_ALL_APPLICATIONS: APP_PREVIEW_ACTION,    # podgląd aplikacji
+}
+
+EVIOCGNAME = (2 << 30) | (ord("E") << 8) | 0x06 | (256 << 16)
+EVIOCGBIT_KEY = (2 << 30) | (ord("E") << 8) | (0x20 + EV_KEY) | (64 << 16)
+
 STATE_DIR = Path(
     os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
-) / "omarchy/apple-fnlock"
+) / "omarchy/apple-keyboard"
 SETTINGS_PATH = STATE_DIR / "settings.json"
 FNMODE_PATH = Path("/sys/module/hid_apple/parameters/fnmode")
-HELPER = "/usr/lib/t7-apple-fnlock/helper"
+HELPER = "/usr/lib/t7-apple-keyboard/helper"
+HELPER_LEGACY = "/usr/lib/t7-apple-fnlock/helper"  # migracja z t7.apple-fnlock
 CHECK_INTERVAL = 5.0
 KEYMAP_INTERVAL = 15.0
 
@@ -43,6 +75,93 @@ DEFAULTS = {
 
 def emit(kind: str, **fields: object) -> None:
     print(json.dumps({"type": kind, **fields}, ensure_ascii=False), flush=True)
+
+
+# --- macOS-style preview keys (only on Apple keyboards) ---------------------
+
+def _evdev_name(fd: int) -> str:
+    raw = fcntl.ioctl(fd, EVIOCGNAME, bytes(256))
+    return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def _supported_keys(fd: int) -> set[int]:
+    bits = fcntl.ioctl(fd, EVIOCGBIT_KEY, bytes(64))
+    return {i for i in range(len(bits) * 8) if bits[i // 8] & (1 << (i % 8))}
+
+
+def apple_preview_keyboard_paths() -> set[str]:
+    """evdev nodes of Apple keyboards that can emit a preview key. Others untouched."""
+    result: set[str] = set()
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            name = _evdev_name(fd)
+            supported = _supported_keys(fd)
+        except OSError:
+            os.close(fd)
+            continue
+        os.close(fd)
+        if "apple" not in name.lower():
+            continue
+        if supported & PREVIEW_KEYS.keys():
+            result.add(path)
+    return result
+
+
+def rescan_preview_keys(poller: select.poll, preview_fds: dict[int, str]) -> None:
+    """Sync listened evdev fds with currently present Apple preview keyboards."""
+    wanted = apple_preview_keyboard_paths()
+    for fd, path in list(preview_fds.items()):
+        if path not in wanted:
+            try:
+                poller.unregister(fd)
+            except (KeyError, ValueError, OSError):
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            del preview_fds[fd]
+    have = set(preview_fds.values())
+    for path in sorted(wanted - have):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        poller.register(fd, select.POLLIN)
+        preview_fds[fd] = path
+
+
+def dispatch_preview(action: tuple[str, str], code: int, device: str) -> None:
+    """Fire-and-forget Omarchy shell call; never blocks key handling."""
+    target, method = action
+    shell = shutil.which("omarchy-shell")
+    key_name = {KEY_SCALE: "KEY_SCALE", KEY_ALL_APPLICATIONS: "KEY_ALL_APPLICATIONS"}.get(code, str(code))
+    emit("key", key=key_name, keycode=code, device=device, target=target, method=method)
+    if shell is None:
+        error("omarchy-shell nie znaleziony — nie można wywołać podglądu")
+        return
+    try:
+        subprocess.Popen(
+            [shell, "-q", target, method],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        error(f"Nie można wywołać omarchy-shell: {exc}")
+
+
+def handle_preview_event(data: bytes, device: str) -> None:
+    for offset in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
+        _sec, _usec, kind, code, value = struct.unpack("@llHHI", data[offset : offset + EVENT_SIZE])
+        # Only a real press; ignore release (0) and autorepeat (2).
+        if kind == EV_KEY and value == KEY_PRESS and code in PREVIEW_KEYS:
+            dispatch_preview(PREVIEW_KEYS[code], code, device)
 
 
 def load_settings() -> dict:
@@ -63,7 +182,7 @@ def load_settings() -> dict:
 def notify(message: str) -> None:
     try:
         subprocess.run(
-            ["notify-send", "-a", "Apple FnLock", message],
+            ["notify-send", "-a", "Apple Keyboard", message],
             check=False,
             capture_output=True,
             timeout=3,
@@ -90,10 +209,15 @@ def log(message: str) -> None:
     emit("error", message=message)
 
 
+def helper_path() -> str:
+    """New name if installed; fall back to legacy t7.apple-fnlock helper until sudo install.sh."""
+    return HELPER if os.path.exists(HELPER) else HELPER_LEGACY
+
+
 def helper(*args: str) -> bool:
     try:
         result = subprocess.run(
-            ["pkexec", HELPER, *args],
+            ["pkexec", helper_path(), *args],
             check=False,
             capture_output=True,
             text=True,
@@ -242,6 +366,11 @@ def main() -> int:
     stdin_fd = sys.stdin.fileno()
     poller.register(stdin_fd, select.POLLIN)
 
+    # macOS-style preview keys: only Apple keyboards, listened read-only.
+    preview_fds: dict[int, str] = {}
+    rescan_preview_keys(poller, preview_fds)
+    next_key_rescan = time.monotonic() + CHECK_INTERVAL
+
     # Keep the no-NumLock keymap in sync with the real layout automatically.
     regen_keymap()
     keymap_check = time.monotonic() + KEYMAP_INTERVAL
@@ -250,7 +379,7 @@ def main() -> int:
 
     while True:
         wait_ms = max(50, min(500, int((next_check - time.monotonic()) * 1000)))
-        for fd, _event in poller.poll(wait_ms):
+        for fd, event in poller.poll(wait_ms):
             if fd == stdin_fd:
                 chunk = os.read(fd, 4096)
                 if not chunk:
@@ -259,10 +388,44 @@ def main() -> int:
                 while "\n" in stdin_buffer:
                     line, stdin_buffer = stdin_buffer.split("\n", 1)
                     handle_command(line, settings, state)
+            elif fd in preview_fds:
+                device = preview_fds[fd]
+                if event & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                    try:
+                        poller.unregister(fd)
+                    except (KeyError, ValueError, OSError):
+                        pass
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    del preview_fds[fd]
+                    continue
+                try:
+                    data = os.read(fd, EVENT_SIZE * 64)
+                except (BlockingIOError, InterruptedError):
+                    # nothing to read right now; keep listening
+                    continue
+                except OSError:
+                    # device gone (ENODEV) or unreadable; drop it, rescan will re-add
+                    try:
+                        poller.unregister(fd)
+                    except (KeyError, ValueError, OSError):
+                        pass
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    del preview_fds[fd]
+                    continue
+                handle_preview_event(data, device)
         now = time.monotonic()
         if now >= next_check:
             enforce(settings, state["mode"])
             next_check = now + CHECK_INTERVAL
+        if now >= next_key_rescan:
+            rescan_preview_keys(poller, preview_fds)
+            next_key_rescan = now + CHECK_INTERVAL
         if now >= keymap_check:
             regen_keymap()
             keymap_check = now + KEYMAP_INTERVAL

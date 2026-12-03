@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Root helper for the t7.apple-fnlock Omarchy plugin.
+"""Root helper for the t7.apple-keyboard Omarchy plugin.
 
-Installed to /usr/lib/t7-apple-fnlock/helper and authorized by polkit action
-com.t7.apple-fnlock.use (active local session only). Commands:
+Installed to /usr/lib/t7-apple-keyboard/helper and authorized by polkit action
+com.t7.apple-keyboard.use (active local session only). Commands:
 
   fnmode 1|2     write hid_apple fnmode (1 = media first, 2 = F-keys first)
   numlock on|off set the NumLock LED on Apple keyboards only

@@ -1,4 +1,4 @@
-# Apple NumLock (`t7.apple-fnlock`)
+# Apple NumLock (`t7.apple-keyboard`)
 
 Plugin usługi Omarchy dla klawiatur Apple. Napisany od zera, bez zależności od
 Omagic.
@@ -21,25 +21,48 @@ przytrzymania. Tryb zmienia się przez `fnmode` w
 `/sys/module/hid_apple/parameters/fnmode`.
 
 Ustawienia można zmienić w
-`~/.local/state/omarchy/apple-fnlock/settings.json`:
+`~/.local/state/omarchy/apple-keyboard/settings.json`:
 
 ```json
 {"fnmode": 1, "numlock": false}
 ```
 
+## Klawisze podglądu jak na macOS (tylko klawiatury Apple)
+
+Klawiatury Apple mają na F3/F4 klawisze z ikonami znanymi z macOS. W `fnmode=1`
+(ustawianym przez wtyczkę) `hid_apple` nie wysyła dla nich zwykłego `F3`/`F4`,
+lecz osobne kody Apple; tylko te kody wyzwalają podgląd:
+
+| Klawisz na klawiaturze Apple | Kod evdev | Akcja | Wywołanie |
+|---|---|---|---|
+| F3 (Mission Control, podgląd okien) | `KEY_SCALE` (120) | podgląd okien (Altscape) | `omarchy-shell io.github.qempexe.altscape open` |
+| F4 (Launchpad, podgląd aplikacji) | `KEY_ALL_APPLICATIONS` (204) | siatka aplikacji (dock) | `omarchy-shell omarchy.dock apps` |
+
+- **Tylko klawiatury Apple.** Zdarzenia są czytane *read-only* z `/dev/input`
+  wyłącznie z urządzeń, których nazwa zawiera `Apple` i które potrafią wysłać
+  dany kod; klawiatura wewnętrzna laptopa i inne klawiatury nie są słuchane
+  ani ruszane. Klawisz `Fn` nie jest potrzebny.
+- Reaguje tylko na **wciśnięcie** (nie na puszczenie ani powtórkę autorepeat).
+- Zwykłe `F3`/`F4` (np. `Fn`+`F3`, `Fn`+`F4`, albo `fnmode=2`) **nie**
+  wyzwalają podglądu — tylko kody Apple `KEY_SCALE` / `KEY_ALL_APPLICATIONS`.
+- Podgląd okien wymaga włączonego pluginu `io.github.qempexe.altscape`
+  (Altscape); siatka aplikacji wymaga `omarchy.dock`. Komendy wołane są
+  best-effort (`omarchy-shell -q`).
+- Wywołanie emituje linię JSON `{"type":"key",...}` na stdout daemonu.
+
 ## Instalacja
 
 ```bash
-cd ~/.config/omarchy/plugins/t7.apple-fnlock
-omarchy plugin enable t7.apple-fnlock
+cd ~/.config/omarchy/plugins/t7.apple-keyboard
+omarchy plugin enable t7.apple-keyboard
 sudo ./install.sh
 ```
 
 `install.sh` instaluje:
 
-- `/usr/lib/t7-apple-fnlock/helper` — root helper (`fnmode 1|2` oraz
+- `/usr/lib/t7-apple-keyboard/helper` — root helper (`fnmode 1|2` oraz
   `numlock on|off`),
-- politykę polkit `com.t7.apple-fnlock.use` — dostęp wyłącznie dla aktywnej
+- politykę polkit `com.t7.apple-keyboard.use` — dostęp wyłącznie dla aktywnej
   sesji lokalnej, bez hasła przy każdym przełączeniu.
 
 NumLock jest wyłączany przez zapis `0` do diod LED klawiatur Apple (węzeł
@@ -74,7 +97,7 @@ przerywa pilnowania NumLocka.
 Ręczne wywołanie (`scripts/keymap.py`):
 
 ```bash
-python3 ~/.config/omarchy/plugins/t7.apple-fnlock/scripts/keymap.py [--no-apply|--stdout|--check]
+python3 ~/.config/omarchy/plugins/t7.apple-keyboard/scripts/keymap.py [--no-apply|--stdout|--check]
 ```
 
 Równoważne polecenie shell (jako rezerwa, zakłada `kb_file` na tym pliku):
@@ -89,8 +112,8 @@ xkbcli compile-keymap --layout pl --options omarchy:shift_caps_compose \
 
 ```bash
 python3 -m unittest discover -s tests -v
-omarchy plugin validate ~/.config/omarchy/plugins/t7.apple-fnlock
-omarchy plugin list | grep t7.apple-fnlock
+omarchy plugin validate ~/.config/omarchy/plugins/t7.apple-keyboard
+omarchy plugin list | grep t7.apple-keyboard
 python3 scripts/fnlock.py          # diagnostyka: wypisuje stan fnmode i diod
 ```
 
@@ -98,5 +121,5 @@ python3 scripts/fnlock.py          # diagnostyka: wypisuje stan fnmode i diod
 
 ```bash
 sudo ./uninstall.sh
-omarchy plugin disable t7.apple-fnlock
+omarchy plugin disable t7.apple-keyboard
 ```
