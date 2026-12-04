@@ -1,4 +1,4 @@
-# Apple NumLock (`t7.apple-keyboard`)
+# Apple Keyboard (`t7.apple-keyboard`)
 
 Plugin usługi Omarchy dla klawiatur Apple. Napisany od zera, bez zależności od
 Omagic.
